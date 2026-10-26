@@ -27,11 +27,11 @@ install: build
 	sudo systemctl daemon-reload
 	sudo systemctl enable sfnx
 
-NVCC := /usr/local/cuda/bin/nvcc
+NVCC := /usr/local/cuda-12.8/bin/nvcc
 # llama.cpp at a37cc46 (its ggml headers; its libraries for the picture encoder): a checkout in llama.cpp/, or LLAMA=path
 LLAMA ?= $(CURDIR)/llama.cpp
 GG := $(LLAMA)/ggml
-NVFLAGS := -DFNX_DIR='"$(CURDIR)"' -O3 --use_fast_math -std=c++17 -arch=sm_70 -ccbin g++-14 -Wno-deprecated-gpu-targets -I$(GG)/src/ggml-cuda -I$(GG)/src -I$(GG)/include --expt-relaxed-constexpr
+NVFLAGS := -DFNX_DIR='"$(CURDIR)"' -O3 --use_fast_math -std=c++17 -arch=sm_86 -ccbin g++-14 -Wno-deprecated-gpu-targets -I$(GG)/src/ggml-cuda -I$(GG)/src -I$(GG)/include --expt-relaxed-constexpr
 
 bin/gguf_test: tools/gguf_test.cpp src/gguf.cpp src/gguf.hpp
 	mkdir -p bin && g++-14 -O2 -std=c++17 -o $@ tools/gguf_test.cpp src/gguf.cpp
@@ -127,7 +127,7 @@ ref/mmid_bench: ref/mmid_bench.cpp $(LU)/build/bin/libmtmd.so
 # llama.cpp's libraries, built in its own tree with CUDA for sm_70
 $(LU)/build/bin/libmtmd.so:
 	test -d $(LU)/.git || { echo "clone llama.cpp at a37cc46 into $(LU) first (or make LLAMA=path)" >&2; exit 1; }
-	cmake -S $(LU) -B $(LU)/build -G Ninja -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=70 -DCMAKE_BUILD_TYPE=Release \
+	cmake -S $(LU) -B $(LU)/build -G Ninja -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.8/bin/nvcc -DCMAKE_BUILD_TYPE=Release \
 	    -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_CUDA_HOST_COMPILER=g++-14 \
 	    -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc
 	cmake --build $(LU)/build --target mtmd llama
