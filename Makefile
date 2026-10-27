@@ -32,11 +32,11 @@ NVCC := /opt/cuda-12.9/bin/nvcc
 LLAMA ?= $(CURDIR)/llama.cpp
 GG := $(LLAMA)/ggml
 NVFLAGS := -DFNX_DIR='"$(CURDIR)"' -O3 --use_fast_math -std=c++17 -arch=sm_86 -ccbin g++-14 -Wno-deprecated-gpu-targets -I$(GG)/src/ggml-cuda -I$(GG)/src -I$(GG)/include --expt-relaxed-constexpr
-# the cards every layer is split across (src/model.hpp): 3 (prod), or 2 (make FNX_NCARD=2 ...). build/ncard
+# the cards every layer is split across (src/model.hpp): 3 (prod), 2 or 4 (make FNX_NCARD=2|4 ...). build/ncard
 # holds the count the objects in build/ were made for; a different count rewrites it, which rebuilds them all. It is
 # written while make reads this file, so any make in this checkout restamps it to its count, -n and `make ref` too
 FNX_NCARD ?= 3
-$(if $(filter 2 3,$(FNX_NCARD)),,$(error FNX_NCARD: 2 or 3, not '$(FNX_NCARD)'))
+$(if $(filter 2 3 4,$(FNX_NCARD)),,$(error FNX_NCARD: 2, 3 or 4, not '$(FNX_NCARD)'))
 NVFLAGS += -DFNX_NCARD=$(FNX_NCARD)
 $(shell mkdir -p build && { [ "$$(cat build/ncard 2>/dev/null)" = "$(FNX_NCARD)" ] || echo $(FNX_NCARD) > build/ncard; })
 

@@ -321,11 +321,12 @@ unsigned grid_for(size_t n) { return (unsigned) std::min<size_t>(4096, (n + 255)
 }  // namespace
 
 // ---------------------------------------------------------------- per-card buffers
-// the chunk sums on the copy engines: f16 rows (thirds of the chunk's rows), two sets by the sum's
-// parity, flags [2 sets][4 steps] set by the previous card's stream; n*: the next card's
+// the chunk sums on the copy engines: f16 rows (an NCARD-th of the chunk's rows each), two sets by the sum's
+// parity, a receive slot per reduce hop (in[set][hop], NCARD - 1 hops), flags [2 sets][2 NCARD - 2 steps] set by the
+// previous card's stream; n*: the next card's
 struct Engine::PfRing {
-    __half *send, *in0[2], *in1[2], *ag[2];
-    __half *nin0[2], *nin1[2], *nag[2];
+    __half *send, *in[2][NCARD - 1], *ag[2];
+    __half *nin[2][NCARD - 1], *nag[2];
     unsigned *flags, *nflags;
     int next_dev = 0;
 };
@@ -545,7 +546,7 @@ void cud(CUresult e, const char* what) {
 // Two cards: halves, card g sends half g to the other, which adds its own: finished, and sent back.
 // Each step: a copy into the next card, then a flag there; the step after waits on this card's flag (stream memory
 // operations: no SM time, no host)
-constexpr int PF_RING_STEPS = 4;   // flags a set holds: three cards' four steps (two cards use two)
+constexpr int PF_RING_STEPS = 2 * NCARD - 2;   // flags a set holds: NCARD - 1 reduce steps, NCARD - 1 gather steps
 static_assert(2 * NCARD - 2 <= PF_RING_STEPS, "the copy-engine ring's flags hold PF_RING_STEPS steps a set");
 void pf_ring_dir(Engine::PfRing& r, int dev, int g, float* x, int C, unsigned seq, unsigned* err, cudaStream_t s) {
     const int set = (int) (seq & 1u);
@@ -572,32 +573,32 @@ void pf_ring_dir(Engine::PfRing& r, int dev, int g, float* x, int C, unsigned se
     if (rows(a) > 0)
         k_pfr_pack<<<grid_for((size_t) rows(a) * N / 2), 256, 0, s>>>((const float2*) (x + (size_t) r0(a) * N), rows(a) * N / 2,
                                                                       (__half2*) r.send, err);
-    copy(r.nin0[set], r.send, rows(a));
+    copy(r.nin[set][0], r.send, rows(a));
     signal(0);
-    if constexpr (NCARD == 2) {
-        wait(0);   // half c (= b) from the other card: add mine, finished; keep it, send it back
-        __half* fin = r.ag[set] + (size_t) r0(c) * N;
-        add(r.in0[set], c, fin);
-        copy(r.nag[set] + (size_t) r0(c) * N, fin, rows(c));
-        signal(1);
-        wait(1);   // half a arrived finished: both here
-        k_pfr_out<<<grid_for((size_t) C * N / 2), 256, 0, s>>>((const __half2*) r.ag[set], (float2*) x, C * N / 2);
-        return;
+    // steps 1 .. NCARD - 2: part k = g - s arrived from g - 1 with s addends: add mine, on to g + 1 (none on two cards)
+    for (int st = 1; st < NCARD - 1; ++st) {
+        const int k = (g + NCARD - st) % NCARD;
+        wait(st - 1);
+        add(r.in[set][st - 1], k, r.send);
+        copy(r.nin[set][st], r.send, rows(k));
+        signal(st);
     }
-    wait(0);   // third b from card g - 1: add mine, on to g + 1
-    add(r.in0[set], b, r.send);
-    copy(r.nin1[set], r.send, rows(b));
-    signal(1);
-    wait(1);   // third c with two addends: add mine, finished; keep it, send it on
+    // step NCARD - 1: part c = g + 1 with every other card's addend: add mine, finished; keep it, send it on
+    wait(NCARD - 2);
     __half* fin = r.ag[set] + (size_t) r0(c) * N;
-    add(r.in1[set], c, fin);
+    add(r.in[set][NCARD - 2], c, fin);
     copy(r.nag[set] + (size_t) r0(c) * N, fin, rows(c));
-    signal(2);
-    wait(2);   // third a arrived finished: forward it
-    copy(r.nag[set] + (size_t) r0(a) * N, r.ag[set] + (size_t) r0(a) * N, rows(a));
-    signal(3);
-    wait(3);   // third b arrived forwarded: all three here
+    signal(NCARD - 1);
+    // gather: part g + 1 - f arrived finished from g - 1: forward it (none on two cards)
+    for (int f = 1; f < NCARD - 1; ++f) {
+        const int k = (g + 1 - f + NCARD) % NCARD;
+        wait(NCARD - 2 + f);
+        copy(r.nag[set] + (size_t) r0(k) * N, r.ag[set] + (size_t) r0(k) * N, rows(k));
+        signal(NCARD - 1 + f);
+    }
+    wait(2 * NCARD - 3);   // the last part arrived: all here
     k_pfr_out<<<grid_for((size_t) C * N / 2), 256, 0, s>>>((const __half2*) r.ag[set], (float2*) x, C * N / 2);
+    (void) b;
 }
 
 // the sum of x (C rows of N) over the cards on card g, one way round (each card's link is busy both ways already: it
@@ -670,7 +671,7 @@ void Engine::pf_seq_reset(unsigned start) {
         if (p.att_pend >= 0) throw std::runtime_error("prefill: sequence numbers restarted with an attention merge pending");
         ckc(cudaSetDevice(p.dev), "set");
         ckc(cudaMemset(p.ring_ce.flags, 0, 2 * PF_RING_STEPS * sizeof(unsigned)), "prompt ring flags");
-        for (unsigned* f : p.aflags) ckc(cudaMemset(f, 0, 2 * ATT_PIECES_MAX * sizeof(unsigned)), "attention exchange flags");
+        for (unsigned* f : p.aflags) ckc(cudaMemset(f, 0, (NCARD - 1) * ATT_PIECES_MAX * sizeof(unsigned)), "attention exchange flags");
         p.seq = p.att_seq[0] = p.att_seq[1] = start;
     }
     for (CardBuf* b : cb_) { ckc(cudaSetDevice(b->dev), "set"); ckc(cudaDeviceSynchronize(), "prompt sequence reset sync"); }
@@ -804,8 +805,7 @@ void Engine::prefill_alloc() {
             const size_t share = (size_t) (pf_c_ + NCARD - 1) / NCARD * N;   // a card's share of the rows
             r.send = palloc<__half>(share);
             for (int k = 0; k < 2; ++k) {
-                r.in0[k] = palloc<__half>(share);
-                if (NCARD == 3) r.in1[k] = palloc<__half>(share);   // the second hop's slot: two cards have one hop
+                for (int h = 0; h < NCARD - 1; ++h) r.in[k][h] = palloc<__half>(share);   // a slot per reduce hop
                 r.ag[k] = palloc<__half>((size_t) pf_c_ * N);
             }
             r.flags = palloc<unsigned>(2 * PF_RING_STEPS);
@@ -815,7 +815,7 @@ void Engine::prefill_alloc() {
         p->apart[1] = palloc<float>(NCARD * attn_prompt_block_floats(pf_c_));   // set 0 is in the attention phase's region
         for (int s = 0; s < 2; ++s) {
             p->arecv[s] = palloc<float>((NCARD - 1) * attn_prompt_block_floats(pf_c_));
-            p->aflags[s] = palloc<unsigned>(2 * ATT_PIECES_MAX);   // [slot][piece]
+            p->aflags[s] = palloc<unsigned>((NCARD - 1) * ATT_PIECES_MAX);   // [slot: each other card][piece]
         }
         if (const char* ap = std::getenv("FNX_PF_ATT_PIECES")) {
             char* end = nullptr;
@@ -899,8 +899,7 @@ void Engine::prefill_alloc() {
         p.ring.next_flags = n.ring.flags;
         PfRing& r = p.ring_ce;
         for (int k = 0; k < 2; ++k) {
-            r.nin0[k] = n.ring_ce.in0[k];
-            r.nin1[k] = n.ring_ce.in1[k];
+            for (int h = 0; h < NCARD - 1; ++h) r.nin[k][h] = n.ring_ce.in[k][h];
             r.nag[k] = n.ring_ce.ag[k];
         }
         r.nflags = n.ring_ce.flags;

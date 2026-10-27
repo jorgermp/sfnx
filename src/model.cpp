@@ -888,6 +888,16 @@ Model::Model(const std::string& path, Load how, Store* store, const std::string*
         {6, 7, 8, 9, 10, 21, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41},
         {11, 12, 13, 14, 15, 27, 28, 29, 30, 31, 42, 43, 44, 45, 46, 47}};
     const int ffparts[NCARD][2] = {{0, 224}, {224, 448}, {448, 640}};
+#elif FNX_NCARD == 4
+    // four cards: key heads 0-3, 4-7, 8-11, 12-15, each with all three of its value heads (s * NKH + k): 12 value
+    // heads a card, no key head on two cards; a quarter of the FF width each (5 blocks of 32)
+    const int kparts[NCARD][2] = {{0, 4}, {4, 4}, {8, 4}, {12, 4}};
+    const std::vector<std::vector<int>> vparts = {
+        {0, 1, 2, 3, 16, 17, 18, 19, 32, 33, 34, 35},
+        {4, 5, 6, 7, 20, 21, 22, 23, 36, 37, 38, 39},
+        {8, 9, 10, 11, 24, 25, 26, 27, 40, 41, 42, 43},
+        {12, 13, 14, 15, 28, 29, 30, 31, 44, 45, 46, 47}};
+    const int ffparts[NCARD][2] = {{0, 160}, {160, 320}, {320, 480}, {480, 640}};
 #else
     // two cards: key heads 0-7 and 8-15, each with all three of its value heads (s * NKH + k): 24 value heads a card,
     // no key head on both; half the FF width each (10 blocks of 32)
